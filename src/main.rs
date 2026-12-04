@@ -30,11 +30,48 @@ enum Scene {
     Defeat,
 }
 
+const ACCEL: f32 = 22.0;
+const WARP_TIME: f32 = 0.35;
+
+struct Particle {
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+    color: Color,
+}
+
 struct Game {
     player: Vec2,
+    velocity: Vec2,
     time_left: f32,
     scene: Scene,
     portal_lock: Option<u8>,
+    clock: f32,
+    // Seconds since the last portal jump and where it started.
+    warp_age: f32,
+    warp_from: Vec2,
+    warp_color: Color,
+    trail: Vec<(Vec2, f32)>,
+    particles: Vec<Particle>,
+}
+
+fn portal_color(tile: u8) -> Color {
+    if tile == b'A' || tile == b'a' {
+        Color::from_rgba(0, 229, 255, 255)
+    } else {
+        Color::from_rgba(255, 64, 200, 255)
+    }
+}
+
+fn with_alpha(color: Color, alpha: f32) -> Color {
+    Color::new(color.r, color.g, color.b, alpha.clamp(0.0, 1.0))
+}
+
+fn is_wall(col: isize, row: isize) -> bool {
+    if row < 0 || row >= MAZE.len() as isize || col < 0 || col >= MAZE[0].len() as isize {
+        return true;
+    }
+    MAZE[row as usize].as_bytes()[col as usize] == b'#'
 }
 
 fn tile_center(col: usize, row: usize) -> Vec2 {
@@ -96,14 +133,39 @@ impl Game {
     fn new() -> Self {
         Self {
             player: find_tile(b'S'),
+            velocity: Vec2::ZERO,
             time_left: TIME_LIMIT,
             scene: Scene::Playing,
             portal_lock: None,
+            clock: 0.0,
+            warp_age: WARP_TIME,
+            warp_from: Vec2::ZERO,
+            warp_color: WHITE,
+            trail: Vec::new(),
+            particles: Vec::new(),
+        }
+    }
+
+    fn burst(&mut self, at: Vec2, color: Color) {
+        for i in 0..24 {
+            let angle = i as f32 / 24.0 * std::f32::consts::TAU;
+            let speed = 60.0 + (i % 3) as f32 * 45.0;
+            self.particles.push(Particle {
+                pos: at,
+                vel: vec2(angle.cos(), angle.sin()) * speed,
+                life: 0.6,
+                color,
+            });
         }
     }
 
     fn move_player(&mut self, direction: Vec2, elapsed: f32) {
-        let movement = direction.normalize_or_zero() * PLAYER_SPEED * elapsed;
+        // Exponential smoothing gives acceleration and deceleration that is
+        // independent of the frame rate.
+        let target = direction.normalize_or_zero() * PLAYER_SPEED;
+        let old_velocity = self.velocity;
+        self.velocity += (target - self.velocity) * (1.0 - (-ACCEL * elapsed).exp());
+        let movement = (old_velocity + self.velocity) * 0.5 * elapsed;
         // Small steps prevent crossing walls or portals during a long frame.
         let steps = (movement.length() / (PLAYER_RADIUS / 2.0)).ceil().max(1.0) as usize;
         let step = movement / steps as f32;
@@ -111,18 +173,29 @@ impl Game {
             let horizontal = self.player + vec2(step.x, 0.0);
             if !collides_with_wall(horizontal) {
                 self.player = horizontal;
+            } else {
+                self.velocity.x = 0.0;
             }
             let vertical = self.player + vec2(0.0, step.y);
             if !collides_with_wall(vertical) {
                 self.player = vertical;
+            } else {
+                self.velocity.y = 0.0;
             }
 
             let tile = tile_at(self.player);
             if self.portal_lock != Some(tile) {
                 self.portal_lock = None;
                 if let Some(destination) = paired_portal(tile) {
+                    let from = self.player;
                     self.player = find_tile(destination);
                     self.portal_lock = Some(destination);
+                    self.warp_age = 0.0;
+                    self.warp_from = from;
+                    self.warp_color = portal_color(tile);
+                    self.burst(find_tile(tile), self.warp_color);
+                    self.burst(self.player, self.warp_color);
+                    self.trail.clear();
                 }
             }
             if tile_at(self.player) == b'E' {
@@ -132,8 +205,28 @@ impl Game {
         }
     }
 
+    fn animate(&mut self, elapsed: f32) {
+        self.clock += elapsed;
+        self.warp_age += elapsed;
+        for (_, life) in self.trail.iter_mut() {
+            *life -= elapsed;
+        }
+        self.trail.retain(|(_, life)| *life > 0.0);
+        if self.velocity.length() > 20.0 {
+            self.trail.push((self.player, 0.35));
+        }
+        for p in self.particles.iter_mut() {
+            p.pos += p.vel * elapsed;
+            p.vel *= 1.0 - (4.0 * elapsed).min(1.0);
+            p.life -= elapsed;
+        }
+        self.particles.retain(|p| p.life > 0.0);
+    }
+
     fn tick(&mut self, direction: Vec2, elapsed: f32) {
+        self.animate(elapsed.min(0.05));
         if self.scene != Scene::Playing {
+            self.velocity *= 1.0 - (6.0 * elapsed).min(1.0);
             return;
         }
         self.time_left = (self.time_left - elapsed).max(0.0);
@@ -177,90 +270,200 @@ fn update(game: &mut Game) {
 }
 
 fn draw_world(game: &Game) {
-    draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::from_rgba(27, 38, 42, 255));
-    draw_text("PORTAL LABYRINTH", 60.0, 38.0, 30.0, GOLD);
-    let timer_color = if game.time_left <= 10.0 { RED } else { WHITE };
+    let t = game.clock;
+    let neon = Color::from_rgba(0, 229, 255, 255);
+    let bg = Color::from_rgba(5, 8, 20, 255);
+    draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, bg);
+    // Faint scrolling grid in the backdrop.
+    let scroll = (t * 6.0) % 40.0;
+    for i in 0..22 {
+        let x = i as f32 * 40.0 - scroll;
+        draw_line(x, 0.0, x, HEIGHT, 1.0, Color::from_rgba(20, 30, 70, 90));
+    }
+    for i in 0..16 {
+        let y = i as f32 * 40.0 - scroll;
+        draw_line(0.0, y, WIDTH, y, 1.0, Color::from_rgba(20, 30, 70, 90));
+    }
+
+    // HUD
+    draw_text("PORTAL LABYRINTH", 62.0, 40.0, 32.0, with_alpha(neon, 0.25));
+    draw_text("PORTAL LABYRINTH", 60.0, 38.0, 32.0, neon);
+    let urgent = game.time_left <= 10.0;
+    let pulse = if urgent { 0.6 + 0.4 * (t * 10.0).sin() } else { 1.0 };
+    let timer_color = if urgent {
+        Color::new(1.0, 0.2, 0.3, pulse)
+    } else {
+        WHITE
+    };
     draw_text(
-        format!("Time: {:.1}", game.time_left),
-        600.0,
-        38.0,
-        28.0,
+        format!("{:05.2}", game.time_left),
+        650.0,
+        40.0,
+        32.0,
         timer_color,
     );
+    let bar_w = WIDTH - 2.0 * MAZE_X;
+    let frac = game.time_left / TIME_LIMIT;
+    draw_rectangle(MAZE_X, 56.0, bar_w, 6.0, Color::from_rgba(20, 30, 60, 255));
+    draw_rectangle(
+        MAZE_X,
+        56.0,
+        bar_w * frac,
+        6.0,
+        if urgent { Color::new(1.0, 0.2, 0.3, 1.0) } else { neon },
+    );
     draw_text(
-        "WASD / arrows: move    Match portals to reach the exit",
-        60.0,
-        78.0,
-        22.0,
-        LIGHTGRAY,
+        "WASD / ARROWS: MOVE    ENTER PORTALS OF THE SAME COLOR TO REACH THE EXIT",
+        MAZE_X,
+        88.0,
+        18.0,
+        Color::from_rgba(120, 140, 190, 255),
     );
 
+    let wall_fill = Color::from_rgba(12, 18, 40, 255);
+    let floor_a = Color::from_rgba(8, 12, 28, 255);
+    let floor_b = Color::from_rgba(10, 15, 34, 255);
     for (row, line) in MAZE.iter().enumerate() {
         for (col, tile) in line.bytes().enumerate() {
             let x = MAZE_X + col as f32 * TILE;
             let y = MAZE_Y + row as f32 * TILE;
-            let center = tile_center(col, row);
             if tile == b'#' {
-                draw_rectangle(x, y, TILE, TILE, Color::from_rgba(65, 87, 89, 255));
-                draw_rectangle_lines(
-                    x + 1.0,
-                    y + 1.0,
-                    TILE - 2.0,
-                    TILE - 2.0,
-                    1.0,
-                    Color::from_rgba(78, 101, 100, 255),
-                );
+                draw_rectangle(x, y, TILE, TILE, wall_fill);
             } else {
-                draw_rectangle(x, y, TILE, TILE, Color::from_rgba(99, 153, 94, 255));
-                match tile {
-                    b'S' => {
-                        draw_circle_lines(center.x, center.y, 15.0, 2.0, WHITE);
-                    }
-                    b'E' => {
-                        draw_rectangle(x + 7.0, y + 5.0, 26.0, 30.0, GOLD);
-                        draw_rectangle(
-                            x + 12.0,
-                            y + 10.0,
-                            16.0,
-                            25.0,
-                            Color::from_rgba(84, 70, 38, 255),
-                        );
-                    }
-                    b'A' | b'a' | b'B' | b'b' => {
-                        let color = if tile == b'A' || tile == b'a' {
-                            SKYBLUE
-                        } else {
-                            ORANGE
-                        };
-                        draw_circle(center.x, center.y, 16.0, color);
-                        draw_circle(center.x, center.y, 10.0, Color::from_rgba(39, 51, 61, 255));
-                        draw_circle_lines(center.x, center.y, 6.0, 2.0, color);
-                    }
-                    _ => {}
+                let floor = if (row + col) % 2 == 0 { floor_a } else { floor_b };
+                draw_rectangle(x, y, TILE, TILE, floor);
+                draw_rectangle_lines(x, y, TILE, TILE, 1.0, Color::from_rgba(18, 28, 60, 255));
+            }
+        }
+    }
+
+    // Neon wall edges drawn only where a wall borders open space, with a glow.
+    let (c, r) = (|v: usize| v as isize, |v: usize| v as isize);
+    for (row, line) in MAZE.iter().enumerate() {
+        for (col, tile) in line.bytes().enumerate() {
+            if tile != b'#' {
+                continue;
+            }
+            let x = MAZE_X + col as f32 * TILE;
+            let y = MAZE_Y + row as f32 * TILE;
+            let (ci, ri) = (c(col), r(row));
+            let edges = [
+                (!is_wall(ci, ri - 1), x, y, x + TILE, y),
+                (!is_wall(ci, ri + 1), x, y + TILE, x + TILE, y + TILE),
+                (!is_wall(ci - 1, ri), x, y, x, y + TILE),
+                (!is_wall(ci + 1, ri), x + TILE, y, x + TILE, y + TILE),
+            ];
+            for (open, x1, y1, x2, y2) in edges {
+                if open {
+                    draw_line(x1, y1, x2, y2, 7.0, with_alpha(neon, 0.06));
+                    draw_line(x1, y1, x2, y2, 4.0, with_alpha(neon, 0.16));
+                    draw_line(x1, y1, x2, y2, 1.5, with_alpha(neon, 0.95));
                 }
             }
         }
     }
-    draw_circle(game.player.x, game.player.y, PLAYER_RADIUS, WHITE);
-    draw_circle(game.player.x, game.player.y, PLAYER_RADIUS - 3.0, SKYBLUE);
+
+    // Start pad, exit and portals.
+    for (row, line) in MAZE.iter().enumerate() {
+        for (col, tile) in line.bytes().enumerate() {
+            let p = tile_center(col, row);
+            match tile {
+                b'S' => {
+                    draw_circle_lines(p.x, p.y, 15.0, 2.0, with_alpha(WHITE, 0.5));
+                    draw_circle_lines(p.x, p.y, 9.0, 1.0, with_alpha(WHITE, 0.3));
+                }
+                b'E' => {
+                    let beat = 0.5 + 0.5 * (t * 3.0).sin();
+                    let gold = Color::from_rgba(255, 215, 80, 255);
+                    draw_circle(p.x, p.y, 22.0, with_alpha(gold, 0.08 + 0.08 * beat));
+                    draw_circle(p.x, p.y, 15.0, with_alpha(gold, 0.15 + 0.1 * beat));
+                    draw_poly(p.x, p.y, 4, 12.0 + 2.0 * beat, t * 60.0, gold);
+                    draw_poly(p.x, p.y, 4, 6.0, -t * 90.0, bg);
+                }
+                b'A' | b'a' | b'B' | b'b' => {
+                    let color = portal_color(tile);
+                    let beat = 0.5 + 0.5 * (t * 4.0).sin();
+                    draw_circle(p.x, p.y, 20.0, with_alpha(color, 0.10 + 0.06 * beat));
+                    draw_circle(p.x, p.y, 14.0, with_alpha(color, 0.18));
+                    draw_circle(p.x, p.y, 9.0, bg);
+                    for k in 0..3 {
+                        let a = t * 3.0 + k as f32 * std::f32::consts::TAU / 3.0;
+                        draw_circle(p.x + a.cos() * 15.0, p.y + a.sin() * 15.0, 2.5, color);
+                    }
+                    draw_circle_lines(p.x, p.y, 17.0, 1.5, with_alpha(color, 0.9));
+                    draw_circle_lines(p.x, p.y, 9.0 + 3.0 * beat, 1.5, with_alpha(color, 0.7));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Trail
+    for (pos, life) in &game.trail {
+        let k = life / 0.35;
+        draw_circle(pos.x, pos.y, PLAYER_RADIUS * (0.3 + 0.6 * k), with_alpha(neon, 0.18 * k));
+    }
+
+    // Ball: shrinks into the entrance portal and grows out of the exit portal.
+    if game.warp_age < WARP_TIME {
+        let k = game.warp_age / WARP_TIME;
+        let out = k * k * (3.0 - 2.0 * k);
+        let shrink = (1.0 - k * 2.5).max(0.0);
+        if shrink > 0.0 {
+            draw_ball(game.warp_from, shrink, game.warp_color, t);
+        }
+        draw_ball(game.player, out, game.warp_color, t);
+        let ring = 1.0 - k;
+        draw_circle_lines(
+            game.player.x,
+            game.player.y,
+            12.0 + 26.0 * k,
+            2.0,
+            with_alpha(game.warp_color, ring),
+        );
+    } else {
+        draw_ball(game.player, 1.0, neon, t);
+    }
+
+    for p in &game.particles {
+        draw_circle(p.pos.x, p.pos.y, 2.0, with_alpha(p.color, p.life / 0.6));
+    }
+
+    // Scanlines for a CRT feel.
+    let mut y = 0.0;
+    while y < HEIGHT {
+        draw_line(0.0, y, WIDTH, y, 1.0, Color::new(0.0, 0.0, 0.0, 0.12));
+        y += 3.0;
+    }
 
     if game.scene != Scene::Playing {
-        draw_rectangle(
-            150.0,
-            235.0,
-            500.0,
-            130.0,
-            Color::from_rgba(20, 29, 38, 245),
-        );
-        let (title, message) = if game.scene == Scene::Victory {
-            ("You escaped!", "Stage 1 complete.")
+        draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.0, 0.0, 0.05, 0.6));
+        draw_rectangle(150.0, 235.0, 500.0, 130.0, Color::from_rgba(8, 12, 30, 245));
+        let (title, message, color) = if game.scene == Scene::Victory {
+            ("SYSTEM ESCAPED", "Stage 1 complete.", neon)
         } else {
-            ("Time is up!", "The labyrinth wins this round.")
+            ("TIME EXPIRED", "The labyrinth wins this round.", Color::from_rgba(255, 50, 80, 255))
         };
-        draw_text(title, 180.0, 275.0, 32.0, GOLD);
-        draw_text(message, 180.0, 310.0, 24.0, WHITE);
-        draw_text("Press Enter to try again", 180.0, 342.0, 22.0, LIGHTGRAY);
+        draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 6.0, with_alpha(color, 0.2));
+        draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 2.0, color);
+        draw_text(title, 180.0, 277.0, 34.0, color);
+        draw_text(message, 180.0, 312.0, 24.0, WHITE);
+        draw_text("Press Enter to retry", 180.0, 344.0, 22.0, LIGHTGRAY);
     }
+}
+
+fn draw_ball(pos: Vec2, scale: f32, accent: Color, t: f32) {
+    if scale <= 0.0 {
+        return;
+    }
+    let r = PLAYER_RADIUS * scale;
+    draw_circle(pos.x, pos.y, r * 2.2, with_alpha(accent, 0.07));
+    draw_circle(pos.x, pos.y, r * 1.6, with_alpha(accent, 0.14));
+    draw_circle(pos.x, pos.y, r, Color::from_rgba(20, 40, 70, 255));
+    draw_circle_lines(pos.x, pos.y, r, 2.0, accent);
+    draw_circle(pos.x, pos.y, r * 0.55, with_alpha(WHITE, 0.9));
+    let a = t * 4.0;
+    draw_circle(pos.x + a.cos() * r * 0.7, pos.y + a.sin() * r * 0.7, r * 0.18, accent);
 }
 
 #[macroquad::main(window_conf)]

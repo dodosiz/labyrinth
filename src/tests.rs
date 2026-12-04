@@ -30,9 +30,10 @@ fn portal_reactivates_after_leaving_and_returning() {
     let mut game = Game::new();
     game.player = find_tile(b'A');
     game.move_player(Vec2::ZERO, 0.0);
-    game.move_player(vec2(1.0, 0.0), 0.15);
+    game.move_player(vec2(1.0, 0.0), 0.25);
     assert_eq!(game.portal_lock, None);
-    game.move_player(vec2(-1.0, 0.0), 0.15);
+    game.velocity = Vec2::ZERO;
+    game.move_player(vec2(-1.0, 0.0), 0.1);
     assert_eq!(tile_at(game.player), b'A');
     assert_eq!(game.portal_lock, Some(b'A'));
 }
@@ -46,7 +47,8 @@ fn stage_can_be_completed_through_both_portals_before_timeout() {
                 return;
             }
             let delta = target - game.player;
-            if delta.length() < 0.01 {
+            if delta.length() < 4.0 {
+                game.velocity = Vec2::ZERO;
                 return;
             }
             game.tick(delta, (delta.length() / PLAYER_SPEED).min(0.02));
