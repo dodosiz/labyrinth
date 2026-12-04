@@ -1,5 +1,8 @@
 use macroquad::prelude::*;
 
+mod stages;
+use stages::STAGES;
+
 const WIDTH: f32 = 800.0;
 const HEIGHT: f32 = 600.0;
 const TILE: f32 = 40.0;
@@ -41,6 +44,7 @@ struct Particle {
 }
 
 struct Game {
+    stage: usize,
     player: Vec2,
     velocity: Vec2,
     time_left: f32,
@@ -67,11 +71,11 @@ fn with_alpha(color: Color, alpha: f32) -> Color {
     Color::new(color.r, color.g, color.b, alpha.clamp(0.0, 1.0))
 }
 
-fn is_wall(col: isize, row: isize) -> bool {
-    if row < 0 || row >= MAZE.len() as isize || col < 0 || col >= MAZE[0].len() as isize {
+fn is_wall(maze: &[&str], col: isize, row: isize) -> bool {
+    if row < 0 || row >= maze.len() as isize || col < 0 || col >= maze[0].len() as isize {
         return true;
     }
-    MAZE[row as usize].as_bytes()[col as usize] == b'#'
+    maze[row as usize].as_bytes()[col as usize] == b'#'
 }
 
 fn tile_center(col: usize, row: usize) -> Vec2 {
@@ -81,8 +85,8 @@ fn tile_center(col: usize, row: usize) -> Vec2 {
     )
 }
 
-fn find_tile(tile: u8) -> Vec2 {
-    for (row, line) in MAZE.iter().enumerate() {
+fn find_tile(maze: &[&str], tile: u8) -> Vec2 {
+    for (row, line) in maze.iter().enumerate() {
         if let Some(col) = line.bytes().position(|value| value == tile) {
             return tile_center(col, row);
         }
@@ -90,17 +94,17 @@ fn find_tile(tile: u8) -> Vec2 {
     panic!("Stage is missing tile {}", tile as char);
 }
 
-fn tile_at(point: Vec2) -> u8 {
+fn tile_at(maze: &[&str], point: Vec2) -> u8 {
     let col = ((point.x - MAZE_X) / TILE).floor() as isize;
     let row = ((point.y - MAZE_Y) / TILE).floor() as isize;
-    if row < 0 || row >= MAZE.len() as isize || col < 0 || col >= MAZE[0].len() as isize {
+    if row < 0 || row >= maze.len() as isize || col < 0 || col >= maze[0].len() as isize {
         return b'#';
     }
-    MAZE[row as usize].as_bytes()[col as usize]
+    maze[row as usize].as_bytes()[col as usize]
 }
 
-fn collides_with_wall(point: Vec2) -> bool {
-    for (row, line) in MAZE.iter().enumerate() {
+fn collides_with_wall(maze: &[&str], point: Vec2) -> bool {
+    for (row, line) in maze.iter().enumerate() {
         for (col, tile) in line.bytes().enumerate() {
             if tile != b'#' {
                 continue;
@@ -116,7 +120,7 @@ fn collides_with_wall(point: Vec2) -> bool {
             }
         }
     }
-    tile_at(point) == b'#'
+    tile_at(maze, point) == b'#'
 }
 
 fn paired_portal(tile: u8) -> Option<u8> {
@@ -131,8 +135,13 @@ fn paired_portal(tile: u8) -> Option<u8> {
 
 impl Game {
     fn new() -> Self {
+        Self::for_stage(0)
+    }
+
+    fn for_stage(stage: usize) -> Self {
         Self {
-            player: find_tile(b'S'),
+            stage,
+            player: find_tile(&STAGES[stage], b'S'),
             velocity: Vec2::ZERO,
             time_left: TIME_LIMIT,
             scene: Scene::Playing,
@@ -144,6 +153,16 @@ impl Game {
             trail: Vec::new(),
             particles: Vec::new(),
         }
+    }
+
+    fn continue_after_end(&mut self) {
+        let stage = match self.scene {
+            Scene::Playing => return,
+            Scene::Defeat => self.stage,
+            Scene::Victory if self.stage + 1 < STAGES.len() => self.stage + 1,
+            Scene::Victory => 0,
+        };
+        *self = Self::for_stage(stage);
     }
 
     fn burst(&mut self, at: Vec2, color: Color) {
@@ -160,6 +179,7 @@ impl Game {
     }
 
     fn move_player(&mut self, direction: Vec2, elapsed: f32) {
+        let maze = &STAGES[self.stage];
         // Exponential smoothing gives acceleration and deceleration that is
         // independent of the frame rate.
         let target = direction.normalize_or_zero() * PLAYER_SPEED;
@@ -171,34 +191,34 @@ impl Game {
         let step = movement / steps as f32;
         for _ in 0..steps {
             let horizontal = self.player + vec2(step.x, 0.0);
-            if !collides_with_wall(horizontal) {
+            if !collides_with_wall(maze, horizontal) {
                 self.player = horizontal;
             } else {
                 self.velocity.x = 0.0;
             }
             let vertical = self.player + vec2(0.0, step.y);
-            if !collides_with_wall(vertical) {
+            if !collides_with_wall(maze, vertical) {
                 self.player = vertical;
             } else {
                 self.velocity.y = 0.0;
             }
 
-            let tile = tile_at(self.player);
+            let tile = tile_at(maze, self.player);
             if self.portal_lock != Some(tile) {
                 self.portal_lock = None;
                 if let Some(destination) = paired_portal(tile) {
                     let from = self.player;
-                    self.player = find_tile(destination);
+                    self.player = find_tile(maze, destination);
                     self.portal_lock = Some(destination);
                     self.warp_age = 0.0;
                     self.warp_from = from;
                     self.warp_color = portal_color(tile);
-                    self.burst(find_tile(tile), self.warp_color);
+                    self.burst(find_tile(maze, tile), self.warp_color);
                     self.burst(self.player, self.warp_color);
                     self.trail.clear();
                 }
             }
-            if tile_at(self.player) == b'E' {
+            if tile_at(maze, self.player) == b'E' {
                 self.scene = Scene::Victory;
                 break;
             }
@@ -249,7 +269,7 @@ fn window_conf() -> Conf {
 
 fn update(game: &mut Game) {
     if game.scene != Scene::Playing && is_key_pressed(KeyCode::Enter) {
-        *game = Game::new();
+        game.continue_after_end();
         return;
     }
 
@@ -270,6 +290,7 @@ fn update(game: &mut Game) {
 }
 
 fn draw_world(game: &Game) {
+    let maze = &STAGES[game.stage];
     let t = game.clock;
     let neon = Color::from_rgba(0, 229, 255, 255);
     let bg = Color::from_rgba(5, 8, 20, 255);
@@ -288,6 +309,7 @@ fn draw_world(game: &Game) {
     // HUD
     draw_text("PORTAL LABYRINTH", 62.0, 40.0, 32.0, with_alpha(neon, 0.25));
     draw_text("PORTAL LABYRINTH", 60.0, 38.0, 32.0, neon);
+    draw_text(&format!("STAGE {}/{}", game.stage + 1, STAGES.len()), 440.0, 38.0, 24.0, WHITE);
     let urgent = game.time_left <= 10.0;
     let pulse = if urgent { 0.6 + 0.4 * (t * 10.0).sin() } else { 1.0 };
     let timer_color = if urgent {
@@ -323,7 +345,7 @@ fn draw_world(game: &Game) {
     let wall_fill = Color::from_rgba(12, 18, 40, 255);
     let floor_a = Color::from_rgba(8, 12, 28, 255);
     let floor_b = Color::from_rgba(10, 15, 34, 255);
-    for (row, line) in MAZE.iter().enumerate() {
+    for (row, line) in maze.iter().enumerate() {
         for (col, tile) in line.bytes().enumerate() {
             let x = MAZE_X + col as f32 * TILE;
             let y = MAZE_Y + row as f32 * TILE;
@@ -339,7 +361,7 @@ fn draw_world(game: &Game) {
 
     // Neon wall edges drawn only where a wall borders open space, with a glow.
     let (c, r) = (|v: usize| v as isize, |v: usize| v as isize);
-    for (row, line) in MAZE.iter().enumerate() {
+    for (row, line) in maze.iter().enumerate() {
         for (col, tile) in line.bytes().enumerate() {
             if tile != b'#' {
                 continue;
@@ -348,10 +370,10 @@ fn draw_world(game: &Game) {
             let y = MAZE_Y + row as f32 * TILE;
             let (ci, ri) = (c(col), r(row));
             let edges = [
-                (!is_wall(ci, ri - 1), x, y, x + TILE, y),
-                (!is_wall(ci, ri + 1), x, y + TILE, x + TILE, y + TILE),
-                (!is_wall(ci - 1, ri), x, y, x, y + TILE),
-                (!is_wall(ci + 1, ri), x + TILE, y, x + TILE, y + TILE),
+                (!is_wall(maze, ci, ri - 1), x, y, x + TILE, y),
+                (!is_wall(maze, ci, ri + 1), x, y + TILE, x + TILE, y + TILE),
+                (!is_wall(maze, ci - 1, ri), x, y, x, y + TILE),
+                (!is_wall(maze, ci + 1, ri), x + TILE, y, x + TILE, y + TILE),
             ];
             for (open, x1, y1, x2, y2) in edges {
                 if open {
@@ -364,7 +386,7 @@ fn draw_world(game: &Game) {
     }
 
     // Start pad, exit and portals.
-    for (row, line) in MAZE.iter().enumerate() {
+    for (row, line) in maze.iter().enumerate() {
         for (col, tile) in line.bytes().enumerate() {
             let p = tile_center(col, row);
             match tile {
@@ -439,16 +461,18 @@ fn draw_world(game: &Game) {
     if game.scene != Scene::Playing {
         draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.0, 0.0, 0.05, 0.6));
         draw_rectangle(150.0, 235.0, 500.0, 130.0, Color::from_rgba(8, 12, 30, 245));
-        let (title, message, color) = if game.scene == Scene::Victory {
-            ("SYSTEM ESCAPED", "Stage 1 complete.", neon)
+        let (title, message, prompt, color) = if game.scene == Scene::Victory && game.stage + 1 == STAGES.len() {
+            ("SYSTEM ESCAPED", "All 10 stages complete.", "Press Enter to play again", neon)
+        } else if game.scene == Scene::Victory {
+            ("STAGE COMPLETE", "The next labyrinth awaits.", "Press Enter for next stage", neon)
         } else {
-            ("TIME EXPIRED", "The labyrinth wins this round.", Color::from_rgba(255, 50, 80, 255))
+            ("TIME EXPIRED", "The labyrinth wins this round.", "Press Enter to retry", Color::from_rgba(255, 50, 80, 255))
         };
         draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 6.0, with_alpha(color, 0.2));
         draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 2.0, color);
         draw_text(title, 180.0, 277.0, 34.0, color);
         draw_text(message, 180.0, 312.0, 24.0, WHITE);
-        draw_text("Press Enter to retry", 180.0, 344.0, 22.0, LIGHTGRAY);
+        draw_text(prompt, 180.0, 344.0, 22.0, LIGHTGRAY);
     }
 }
 

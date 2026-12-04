@@ -1,8 +1,9 @@
 # Portal Labyrinth
 
 A small, keyboard-controlled 2D labyrinth game built with Rust and Macroquad.
-Reach the golden exit before the 60-second timer runs out. Walls block your
-path, and stepping onto a portal transports you to its matching color.
+Complete ten increasingly challenging stages by reaching each golden exit
+before its 60-second timer runs out. Walls block your path, and stepping onto
+a portal transports you to its matching color.
 
 ## Requirements
 
@@ -30,6 +31,8 @@ game itself runs locally without a browser or server.
 ## Controls
 
 - WASD or arrow keys: move.
-- Step onto a blue or orange portal to travel to the other portal of that color.
+- Step onto a cyan or pink portal to travel to the other portal of that color.
   Leave the destination portal before using it again.
-- Enter after winning or running out of time: restart the stage.
+- Enter after completing a stage: advance to the next stage.
+- Enter after running out of time: retry the current stage.
+- Enter after completing all ten stages: start again from stage 1.
