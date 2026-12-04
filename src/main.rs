@@ -2,85 +2,152 @@ use macroquad::prelude::*;
 
 const WIDTH: f32 = 800.0;
 const HEIGHT: f32 = 600.0;
-const PLAYER_RADIUS: f32 = 15.0;
+const TILE: f32 = 40.0;
+const MAZE_X: f32 = 60.0;
+const MAZE_Y: f32 = 115.0;
+const PLAYER_RADIUS: f32 = 12.0;
 const PLAYER_SPEED: f32 = 180.0;
-const GUIDE: Vec2 = Vec2::new(560.0, 300.0);
-const INTERACTION_DISTANCE: f32 = 60.0;
-const MAX_HEALTH: i32 = 10;
+const TIME_LIMIT: f32 = 60.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MAZE: [&str; 11] = [
+    "#################",
+    "#S....#....#...E#",
+    "#.###.#.##.#.##.#",
+    "#...#.#..a.#....#",
+    "###.#.###..###..#",
+    "#...#.#....#....#",
+    "#.###.#.##.#.##.#",
+    "#....A#...B#b...#",
+    "#.##..#....#.##.#",
+    "#.....#....#....#",
+    "#################",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scene {
-    Exploring,
-    Dialogue,
-    Battle,
+    Playing,
     Victory,
     Defeat,
 }
 
 struct Game {
     player: Vec2,
-    health: i32,
-    enemy_health: i32,
+    time_left: f32,
     scene: Scene,
+    portal_lock: Option<u8>,
+}
+
+fn tile_center(col: usize, row: usize) -> Vec2 {
+    vec2(
+        MAZE_X + (col as f32 + 0.5) * TILE,
+        MAZE_Y + (row as f32 + 0.5) * TILE,
+    )
+}
+
+fn find_tile(tile: u8) -> Vec2 {
+    for (row, line) in MAZE.iter().enumerate() {
+        if let Some(col) = line.bytes().position(|value| value == tile) {
+            return tile_center(col, row);
+        }
+    }
+    panic!("Stage is missing tile {}", tile as char);
+}
+
+fn tile_at(point: Vec2) -> u8 {
+    let col = ((point.x - MAZE_X) / TILE).floor() as isize;
+    let row = ((point.y - MAZE_Y) / TILE).floor() as isize;
+    if row < 0 || row >= MAZE.len() as isize || col < 0 || col >= MAZE[0].len() as isize {
+        return b'#';
+    }
+    MAZE[row as usize].as_bytes()[col as usize]
+}
+
+fn collides_with_wall(point: Vec2) -> bool {
+    for (row, line) in MAZE.iter().enumerate() {
+        for (col, tile) in line.bytes().enumerate() {
+            if tile != b'#' {
+                continue;
+            }
+            let left = MAZE_X + col as f32 * TILE;
+            let top = MAZE_Y + row as f32 * TILE;
+            let nearest = vec2(
+                point.x.clamp(left, left + TILE),
+                point.y.clamp(top, top + TILE),
+            );
+            if point.distance_squared(nearest) < PLAYER_RADIUS * PLAYER_RADIUS {
+                return true;
+            }
+        }
+    }
+    tile_at(point) == b'#'
+}
+
+fn paired_portal(tile: u8) -> Option<u8> {
+    match tile {
+        b'A' => Some(b'a'),
+        b'a' => Some(b'A'),
+        b'B' => Some(b'b'),
+        b'b' => Some(b'B'),
+        _ => None,
+    }
 }
 
 impl Game {
     fn new() -> Self {
         Self {
-            player: vec2(200.0, 300.0),
-            health: MAX_HEALTH,
-            enemy_health: 6,
-            scene: Scene::Exploring,
+            player: find_tile(b'S'),
+            time_left: TIME_LIMIT,
+            scene: Scene::Playing,
+            portal_lock: None,
         }
     }
 
     fn move_player(&mut self, direction: Vec2, elapsed: f32) {
         let movement = direction.normalize_or_zero() * PLAYER_SPEED * elapsed;
-        self.player += movement;
-        self.player.x = self.player.x.clamp(PLAYER_RADIUS, WIDTH - PLAYER_RADIUS);
-        self.player.y = self.player.y.clamp(PLAYER_RADIUS, HEIGHT - PLAYER_RADIUS);
-    }
-
-    fn talk(&mut self) {
-        if self.scene == Scene::Exploring
-            && self.player.distance(GUIDE) <= INTERACTION_DISTANCE
-        {
-            self.scene = Scene::Dialogue;
-        }
-    }
-
-    fn confirm(&mut self) {
-        match self.scene {
-            Scene::Dialogue => {
-                self.health = MAX_HEALTH;
-                self.enemy_health = 6;
-                self.scene = Scene::Battle;
+        // Small steps prevent crossing walls or portals during a long frame.
+        let steps = (movement.length() / (PLAYER_RADIUS / 2.0)).ceil().max(1.0) as usize;
+        let step = movement / steps as f32;
+        for _ in 0..steps {
+            let horizontal = self.player + vec2(step.x, 0.0);
+            if !collides_with_wall(horizontal) {
+                self.player = horizontal;
             }
-            Scene::Victory | Scene::Defeat => self.scene = Scene::Exploring,
-            _ => {}
+            let vertical = self.player + vec2(0.0, step.y);
+            if !collides_with_wall(vertical) {
+                self.player = vertical;
+            }
+
+            let tile = tile_at(self.player);
+            if self.portal_lock != Some(tile) {
+                self.portal_lock = None;
+                if let Some(destination) = paired_portal(tile) {
+                    self.player = find_tile(destination);
+                    self.portal_lock = Some(destination);
+                }
+            }
+            if tile_at(self.player) == b'E' {
+                self.scene = Scene::Victory;
+                break;
+            }
         }
     }
 
-    fn attack(&mut self) {
-        if self.scene != Scene::Battle {
+    fn tick(&mut self, direction: Vec2, elapsed: f32) {
+        if self.scene != Scene::Playing {
             return;
         }
-
-        self.enemy_health = (self.enemy_health - 2).max(0);
-        if self.enemy_health == 0 {
-            self.scene = Scene::Victory;
+        self.time_left = (self.time_left - elapsed).max(0.0);
+        if self.time_left == 0.0 {
+            self.scene = Scene::Defeat;
         } else {
-            self.health = (self.health - 2).max(0);
-            if self.health == 0 {
-                self.scene = Scene::Defeat;
-            }
+            self.move_player(direction, elapsed.min(0.05));
         }
     }
 }
 
 fn window_conf() -> Conf {
     Conf {
-        window_title: "RPG Prototype".to_owned(),
+        window_title: "Portal Labyrinth".to_owned(),
         window_width: WIDTH as i32,
         window_height: HEIGHT as i32,
         ..Default::default()
@@ -88,77 +155,111 @@ fn window_conf() -> Conf {
 }
 
 fn update(game: &mut Game) {
-    if game.scene == Scene::Exploring {
-        let mut direction = Vec2::ZERO;
-        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
-            direction.x -= 1.0;
-        }
-        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
-            direction.x += 1.0;
-        }
-        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
-            direction.y -= 1.0;
-        }
-        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
-            direction.y += 1.0;
-        }
-        game.move_player(direction, get_frame_time().min(0.05));
-        if is_key_pressed(KeyCode::E) {
-            game.talk();
-        }
+    if game.scene != Scene::Playing && is_key_pressed(KeyCode::Enter) {
+        *game = Game::new();
+        return;
     }
-    if is_key_pressed(KeyCode::Enter) {
-        game.confirm();
+
+    let mut direction = Vec2::ZERO;
+    if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
+        direction.x -= 1.0;
     }
-    if is_key_pressed(KeyCode::Space) {
-        game.attack();
+    if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
+        direction.x += 1.0;
     }
+    if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
+        direction.y -= 1.0;
+    }
+    if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
+        direction.y += 1.0;
+    }
+    game.tick(direction, get_frame_time());
 }
 
 fn draw_world(game: &Game) {
-    draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::from_rgba(74, 128, 77, 255));
-    draw_rectangle(70.0, 70.0, 660.0, 460.0, Color::from_rgba(99, 153, 94, 255));
-    draw_circle(GUIDE.x, GUIDE.y, 18.0, GOLD);
-    draw_text("Guide", GUIDE.x - 25.0, GUIDE.y - 28.0, 22.0, WHITE);
-    draw_circle(game.player.x, game.player.y, PLAYER_RADIUS, SKYBLUE);
-    draw_text("WASD / arrows: move", 20.0, 30.0, 24.0, WHITE);
-    if game.player.distance(GUIDE) <= INTERACTION_DISTANCE && game.scene == Scene::Exploring {
-        draw_text("Press E to talk", 20.0, 58.0, 24.0, WHITE);
-    }
-}
+    draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::from_rgba(27, 38, 42, 255));
+    draw_text("PORTAL LABYRINTH", 60.0, 38.0, 30.0, GOLD);
+    let timer_color = if game.time_left <= 10.0 { RED } else { WHITE };
+    draw_text(
+        format!("Time: {:.1}", game.time_left),
+        600.0,
+        38.0,
+        28.0,
+        timer_color,
+    );
+    draw_text(
+        "WASD / arrows: move    Match portals to reach the exit",
+        60.0,
+        78.0,
+        22.0,
+        LIGHTGRAY,
+    );
 
-fn draw_panel(title: &str, message: &str, hint: &str) {
-    draw_rectangle(80.0, 390.0, 640.0, 160.0, Color::from_rgba(20, 29, 38, 240));
-    draw_text(title, 105.0, 430.0, 30.0, GOLD);
-    draw_text(message, 105.0, 470.0, 24.0, WHITE);
-    draw_text(hint, 105.0, 520.0, 22.0, LIGHTGRAY);
-}
-
-fn draw_game(game: &Game) {
-    match game.scene {
-        Scene::Exploring | Scene::Dialogue => {
-            draw_world(game);
-            if game.scene == Scene::Dialogue {
-                draw_panel(
-                    "Guide",
-                    "A slime is blocking the path. Ready to fight?",
-                    "Press Enter to begin",
+    for (row, line) in MAZE.iter().enumerate() {
+        for (col, tile) in line.bytes().enumerate() {
+            let x = MAZE_X + col as f32 * TILE;
+            let y = MAZE_Y + row as f32 * TILE;
+            let center = tile_center(col, row);
+            if tile == b'#' {
+                draw_rectangle(x, y, TILE, TILE, Color::from_rgba(65, 87, 89, 255));
+                draw_rectangle_lines(
+                    x + 1.0,
+                    y + 1.0,
+                    TILE - 2.0,
+                    TILE - 2.0,
+                    1.0,
+                    Color::from_rgba(78, 101, 100, 255),
                 );
+            } else {
+                draw_rectangle(x, y, TILE, TILE, Color::from_rgba(99, 153, 94, 255));
+                match tile {
+                    b'S' => {
+                        draw_circle_lines(center.x, center.y, 15.0, 2.0, WHITE);
+                    }
+                    b'E' => {
+                        draw_rectangle(x + 7.0, y + 5.0, 26.0, 30.0, GOLD);
+                        draw_rectangle(
+                            x + 12.0,
+                            y + 10.0,
+                            16.0,
+                            25.0,
+                            Color::from_rgba(84, 70, 38, 255),
+                        );
+                    }
+                    b'A' | b'a' | b'B' | b'b' => {
+                        let color = if tile == b'A' || tile == b'a' {
+                            SKYBLUE
+                        } else {
+                            ORANGE
+                        };
+                        draw_circle(center.x, center.y, 16.0, color);
+                        draw_circle(center.x, center.y, 10.0, Color::from_rgba(39, 51, 61, 255));
+                        draw_circle_lines(center.x, center.y, 6.0, 2.0, color);
+                    }
+                    _ => {}
+                }
             }
         }
-        Scene::Battle | Scene::Victory | Scene::Defeat => {
-            draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::from_rgba(42, 67, 82, 255));
-            draw_circle(220.0, 270.0, 32.0, SKYBLUE);
-            draw_circle(580.0, 270.0, 38.0, LIME);
-            draw_text(&format!("You: {} HP", game.health), 145.0, 200.0, 28.0, WHITE);
-            draw_text(&format!("Slime: {} HP", game.enemy_health), 500.0, 200.0, 28.0, WHITE);
-            match game.scene {
-                Scene::Battle => draw_panel("Battle", "Your attack deals 2 damage.", "Press Space to attack"),
-                Scene::Victory => draw_panel("Victory!", "The slime has been defeated.", "Press Enter to return"),
-                Scene::Defeat => draw_panel("Defeat", "The slime won this time.", "Press Enter to return"),
-                _ => {}
-            }
-        }
+    }
+    draw_circle(game.player.x, game.player.y, PLAYER_RADIUS, WHITE);
+    draw_circle(game.player.x, game.player.y, PLAYER_RADIUS - 3.0, SKYBLUE);
+
+    if game.scene != Scene::Playing {
+        draw_rectangle(
+            150.0,
+            235.0,
+            500.0,
+            130.0,
+            Color::from_rgba(20, 29, 38, 245),
+        );
+        let (title, message) = if game.scene == Scene::Victory {
+            ("You escaped!", "Stage 1 complete.")
+        } else {
+            ("Time is up!", "The labyrinth wins this round.")
+        };
+        draw_text(title, 180.0, 275.0, 32.0, GOLD);
+        draw_text(message, 180.0, 310.0, 24.0, WHITE);
+        draw_text("Press Enter to try again", 180.0, 342.0, 22.0, LIGHTGRAY);
     }
 }
 
@@ -168,7 +269,6 @@ async fn main() {
     loop {
         update(&mut game);
         clear_background(Color::from_rgba(16, 24, 32, 255));
-
         let scale = (screen_width() / WIDTH).min(screen_height() / HEIGHT);
         let viewport_width = (WIDTH * scale) as i32;
         let viewport_height = (HEIGHT * scale) as i32;
@@ -180,63 +280,11 @@ async fn main() {
             viewport_height,
         ));
         set_camera(&camera);
-        draw_game(&game);
+        draw_world(&game);
         set_default_camera();
         next_frame().await;
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn movement_is_normalized_and_stays_inside_world() {
-        let mut game = Game::new();
-        let start = game.player;
-        game.move_player(vec2(1.0, 1.0), 1.0);
-        assert!((game.player.distance(start) - PLAYER_SPEED).abs() < 0.001);
-        game.move_player(vec2(-1.0, -1.0), 100.0);
-        assert_eq!(game.player, vec2(PLAYER_RADIUS, PLAYER_RADIUS));
-    }
-
-    #[test]
-    fn guide_can_only_be_interacted_with_nearby() {
-        let mut game = Game::new();
-        game.talk();
-        assert!(game.scene == Scene::Exploring);
-        game.player = GUIDE;
-        game.talk();
-        assert!(game.scene == Scene::Dialogue);
-    }
-
-    #[test]
-    fn battle_can_be_won_and_restarted() {
-        let mut game = Game::new();
-        game.scene = Scene::Dialogue;
-        game.confirm();
-        game.attack();
-        game.attack();
-        game.attack();
-        assert!(game.scene == Scene::Victory);
-        assert_eq!(game.health, 6);
-        game.confirm();
-        game.talk();
-        game.player = GUIDE;
-        game.talk();
-        game.confirm();
-        assert_eq!(game.health, MAX_HEALTH);
-        assert_eq!(game.enemy_health, 6);
-        assert!(game.scene == Scene::Battle);
-    }
-
-    #[test]
-    fn battle_can_be_lost() {
-        let mut game = Game::new();
-        game.scene = Scene::Battle;
-        game.health = 2;
-        game.attack();
-        assert!(game.scene == Scene::Defeat);
-        assert_eq!(game.health, 0);
-    }
-}
+mod tests;

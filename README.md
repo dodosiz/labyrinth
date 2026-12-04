@@ -1,7 +1,8 @@
-# RPG prototype
+# Portal Labyrinth
 
-A small, keyboard-controlled 2D Windows RPG prototype built with Rust and Macroquad.
-Move around the clearing, talk to the guide, and try a turn-based battle.
+A small, keyboard-controlled 2D labyrinth game built with Rust and Macroquad.
+Reach the golden exit before the 60-second timer runs out. Walls block your
+path, and stepping onto a portal transports you to its matching color.
 
 ## Requirements
 
@@ -29,7 +30,6 @@ game itself runs locally without a browser or server.
 ## Controls
 
 - WASD or arrow keys: move.
-- E: talk to the nearby guide.
-- Enter: start the battle.
-- Space: attack.
-- Enter after the battle: return to the clearing.
+- Step onto a blue or orange portal to travel to the other portal of that color.
+  Leave the destination portal before using it again.
+- Enter after winning or running out of time: restart the stage.
