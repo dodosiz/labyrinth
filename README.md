@@ -9,6 +9,23 @@ running out of time immediately restarts the current stage with a message.
 Synthesized sci-fi sound effects accompany portal jumps, traps, stage starts,
 and victories.
 
+## Download
+
+[Download the latest Windows release](https://github.com/dodosiz/labyrinth/releases/latest/download/Portal-Labyrinth-Windows-x64.zip)
+(64-bit Windows). Unzip it and run `rpg.exe`.
+
+Every push runs the tests and builds the game; preview executables are available
+from that run's **Actions** page for seven days. To publish a permanent release,
+push a version tag:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions will test and build that version, then publish a release with a
+downloadable ZIP. Use a new version tag for each release. See [all releases](https://github.com/dodosiz/labyrinth/releases).
+
 ## Requirements
 
 - [Rust and Cargo](https://rustup.rs/). The default Windows MSVC toolchain also

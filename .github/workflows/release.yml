@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build release executable
+        run: cargo build --release --locked
+      - name: Package Windows distribution
+        shell: pwsh
+        run: |
+          $packageDir = Join-Path $env:RUNNER_TEMP "portal-labyrinth"
+          New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+          Copy-Item "target\release\rpg.exe" (Join-Path $packageDir "rpg.exe")
+          Copy-Item "README.md" $packageDir
+          Compress-Archive -Path (Join-Path $packageDir "*") `
+            -DestinationPath "Portal-Labyrinth-Windows-x64.zip" -Force
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Portal Labyrinth ${{ github.ref_name }}
+          generate_release_notes: true
+          files: Portal-Labyrinth-Windows-x64.zip
+          fail_on_unmatched_files: true
