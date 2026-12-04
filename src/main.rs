@@ -11,18 +11,19 @@ const MAZE_Y: f32 = 115.0;
 const PLAYER_RADIUS: f32 = 12.0;
 const PLAYER_SPEED: f32 = 180.0;
 const TIME_LIMIT: f32 = 60.0;
+const CELEBRATION_DURATION: f32 = 8.0;
 
 const MAZE: [&str; 11] = [
     "#################",
-    "#S....#....#...E#",
-    "#.###.#.##.#.##.#",
-    "#...#.#..a.#....#",
-    "###.#.###..###..#",
-    "#...#.#....#....#",
-    "#.###.#.##.#.##.#",
-    "#....A#...B#b...#",
-    "#.##..#....#.##.#",
-    "#.....#....#....#",
+    "#S....E.........#",
+    "#################",
+    "#################",
+    "#################",
+    "#################",
+    "#################",
+    "#################",
+    "#################",
+    "#################",
     "#################",
 ];
 
@@ -30,7 +31,12 @@ const MAZE: [&str; 11] = [
 enum Scene {
     Playing,
     Victory,
-    Defeat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetryReason {
+    TimeExpired,
+    Hazard,
 }
 
 const ACCEL: f32 = 22.0;
@@ -51,19 +57,23 @@ struct Game {
     scene: Scene,
     portal_lock: Option<u8>,
     clock: f32,
+    celebration_age: f32,
     // Seconds since the last portal jump and where it started.
     warp_age: f32,
     warp_from: Vec2,
     warp_color: Color,
     trail: Vec<(Vec2, f32)>,
     particles: Vec<Particle>,
+    retry_notice: Option<(RetryReason, f32)>,
 }
 
 fn portal_color(tile: u8) -> Color {
-    if tile == b'A' || tile == b'a' {
-        Color::from_rgba(0, 229, 255, 255)
-    } else {
-        Color::from_rgba(255, 64, 200, 255)
+    match tile.to_ascii_uppercase() {
+        b'A' => Color::from_rgba(0, 229, 255, 255),
+        b'B' => Color::from_rgba(255, 64, 200, 255),
+        b'C' => Color::from_rgba(80, 255, 130, 255),
+        b'D' => Color::from_rgba(255, 160, 40, 255),
+        _ => unreachable!("not a portal"),
     }
 }
 
@@ -129,6 +139,10 @@ fn paired_portal(tile: u8) -> Option<u8> {
         b'a' => Some(b'A'),
         b'B' => Some(b'b'),
         b'b' => Some(b'B'),
+        b'C' => Some(b'c'),
+        b'c' => Some(b'C'),
+        b'D' => Some(b'd'),
+        b'd' => Some(b'D'),
         _ => None,
     }
 }
@@ -147,22 +161,36 @@ impl Game {
             scene: Scene::Playing,
             portal_lock: None,
             clock: 0.0,
+            celebration_age: 0.0,
             warp_age: WARP_TIME,
             warp_from: Vec2::ZERO,
             warp_color: WHITE,
             trail: Vec::new(),
             particles: Vec::new(),
+            retry_notice: None,
         }
     }
 
     fn continue_after_end(&mut self) {
         let stage = match self.scene {
             Scene::Playing => return,
-            Scene::Defeat => self.stage,
             Scene::Victory if self.stage + 1 < STAGES.len() => self.stage + 1,
-            Scene::Victory => 0,
+            Scene::Victory => return,
         };
         *self = Self::for_stage(stage);
+    }
+
+    fn is_final_victory(&self) -> bool {
+        self.scene == Scene::Victory && self.stage + 1 == STAGES.len()
+    }
+
+    fn should_exit(&self) -> bool {
+        self.is_final_victory() && self.celebration_age >= CELEBRATION_DURATION
+    }
+
+    fn retry(&mut self, reason: RetryReason) {
+        *self = Self::for_stage(self.stage);
+        self.retry_notice = Some((reason, 4.0));
     }
 
     fn burst(&mut self, at: Vec2, color: Color) {
@@ -218,9 +246,16 @@ impl Game {
                     self.trail.clear();
                 }
             }
-            if tile_at(maze, self.player) == b'E' {
-                self.scene = Scene::Victory;
-                break;
+            match tile_at(maze, self.player) {
+                b'E' => {
+                    self.scene = Scene::Victory;
+                    break;
+                }
+                b'X' => {
+                    self.retry(RetryReason::Hazard);
+                    break;
+                }
+                _ => {}
             }
         }
     }
@@ -245,13 +280,22 @@ impl Game {
 
     fn tick(&mut self, direction: Vec2, elapsed: f32) {
         self.animate(elapsed.min(0.05));
+        if let Some((_, remaining)) = &mut self.retry_notice {
+            *remaining -= elapsed;
+            if *remaining <= 0.0 {
+                self.retry_notice = None;
+            }
+        }
         if self.scene != Scene::Playing {
+            if self.is_final_victory() {
+                self.celebration_age += elapsed;
+            }
             self.velocity *= 1.0 - (6.0 * elapsed).min(1.0);
             return;
         }
         self.time_left = (self.time_left - elapsed).max(0.0);
         if self.time_left == 0.0 {
-            self.scene = Scene::Defeat;
+            self.retry(RetryReason::TimeExpired);
         } else {
             self.move_player(direction, elapsed.min(0.05));
         }
@@ -268,7 +312,7 @@ fn window_conf() -> Conf {
 }
 
 fn update(game: &mut Game) {
-    if game.scene != Scene::Playing && is_key_pressed(KeyCode::Enter) {
+    if game.scene != Scene::Playing && !game.is_final_victory() && is_key_pressed(KeyCode::Enter) {
         game.continue_after_end();
         return;
     }
@@ -335,7 +379,7 @@ fn draw_world(game: &Game) {
         if urgent { Color::new(1.0, 0.2, 0.3, 1.0) } else { neon },
     );
     draw_text(
-        "WASD / ARROWS: MOVE    ENTER PORTALS OF THE SAME COLOR TO REACH THE EXIT",
+        "WASD / ARROWS: MOVE    MATCH PORTAL COLORS    AVOID RED X TRAPS",
         MAZE_X,
         88.0,
         18.0,
@@ -402,7 +446,15 @@ fn draw_world(game: &Game) {
                     draw_poly(p.x, p.y, 4, 12.0 + 2.0 * beat, t * 60.0, gold);
                     draw_poly(p.x, p.y, 4, 6.0, -t * 90.0, bg);
                 }
-                b'A' | b'a' | b'B' | b'b' => {
+                b'X' => {
+                    let red = Color::from_rgba(255, 55, 80, 255);
+                    let pulse = 0.6 + 0.4 * (t * 5.0).sin();
+                    draw_circle(p.x, p.y, 19.0, with_alpha(red, 0.12 * pulse));
+                    draw_poly_lines(p.x, p.y, 4, 17.0, 45.0, 2.0, red);
+                    draw_line(p.x - 7.0, p.y - 7.0, p.x + 7.0, p.y + 7.0, 3.0, red);
+                    draw_line(p.x + 7.0, p.y - 7.0, p.x - 7.0, p.y + 7.0, 3.0, red);
+                }
+                b'A' | b'a' | b'B' | b'b' | b'C' | b'c' | b'D' | b'd' => {
                     let color = portal_color(tile);
                     let beat = 0.5 + 0.5 * (t * 4.0).sin();
                     draw_circle(p.x, p.y, 20.0, with_alpha(color, 0.10 + 0.06 * beat));
@@ -414,6 +466,8 @@ fn draw_world(game: &Game) {
                     }
                     draw_circle_lines(p.x, p.y, 17.0, 1.5, with_alpha(color, 0.9));
                     draw_circle_lines(p.x, p.y, 9.0 + 3.0 * beat, 1.5, with_alpha(color, 0.7));
+                    let label = (tile.to_ascii_uppercase() as char).to_string();
+                    draw_text(&label, p.x - 5.0, p.y + 5.0, 16.0, WHITE);
                 }
                 _ => {}
             }
@@ -458,22 +512,60 @@ fn draw_world(game: &Game) {
         y += 3.0;
     }
 
-    if game.scene != Scene::Playing {
+    if let Some((reason, _)) = game.retry_notice {
+        let message = match reason {
+            RetryReason::TimeExpired => "TIME EXPIRED - STAGE RESTARTED",
+            RetryReason::Hazard => "TRAP TRIGGERED - STAGE RESTARTED",
+        };
+        draw_rectangle(190.0, 560.0, 420.0, 32.0, Color::from_rgba(40, 10, 25, 245));
+        draw_rectangle_lines(190.0, 560.0, 420.0, 32.0, 2.0, RED);
+        let width = measure_text(message, None, 20, 1.0).width;
+        draw_text(message, (WIDTH - width) / 2.0, 582.0, 20.0, WHITE);
+    }
+
+    if game.is_final_victory() {
+        draw_celebration(t, game.celebration_age);
+    } else if game.scene == Scene::Victory {
         draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.0, 0.0, 0.05, 0.6));
         draw_rectangle(150.0, 235.0, 500.0, 130.0, Color::from_rgba(8, 12, 30, 245));
-        let (title, message, prompt, color) = if game.scene == Scene::Victory && game.stage + 1 == STAGES.len() {
-            ("SYSTEM ESCAPED", "All 10 stages complete.", "Press Enter to play again", neon)
-        } else if game.scene == Scene::Victory {
-            ("STAGE COMPLETE", "The next labyrinth awaits.", "Press Enter for next stage", neon)
-        } else {
-            ("TIME EXPIRED", "The labyrinth wins this round.", "Press Enter to retry", Color::from_rgba(255, 50, 80, 255))
-        };
-        draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 6.0, with_alpha(color, 0.2));
-        draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 2.0, color);
-        draw_text(title, 180.0, 277.0, 34.0, color);
-        draw_text(message, 180.0, 312.0, 24.0, WHITE);
-        draw_text(prompt, 180.0, 344.0, 22.0, LIGHTGRAY);
+        draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 6.0, with_alpha(neon, 0.2));
+        draw_rectangle_lines(150.0, 235.0, 500.0, 130.0, 2.0, neon);
+        draw_text("STAGE COMPLETE", 180.0, 277.0, 34.0, neon);
+        draw_text("The next labyrinth awaits.", 180.0, 312.0, 24.0, WHITE);
+        draw_text("Press Enter for next stage", 180.0, 344.0, 22.0, LIGHTGRAY);
     }
+}
+
+fn draw_celebration(t: f32, age: f32) {
+    let cyan = portal_color(b'A');
+    let pink = portal_color(b'B');
+    draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.01, 0.02, 0.08, 0.94));
+    let center = vec2(WIDTH / 2.0, HEIGHT / 2.0);
+    for i in 0..48 {
+        let angle = i as f32 * std::f32::consts::TAU / 48.0 + t * 0.12;
+        let radius = 145.0 + ((t * 85.0 + i as f32 * 37.0) % 310.0);
+        let p = center + vec2(angle.cos(), angle.sin()) * radius;
+        let color = if i % 2 == 0 { cyan } else { pink };
+        draw_line(p.x, p.y, p.x + angle.cos() * 18.0, p.y + angle.sin() * 18.0, 2.0, with_alpha(color, 0.7));
+        draw_circle(p.x, p.y, 2.5, WHITE);
+    }
+    for i in 0..4 {
+        let radius = 160.0 + ((t * 45.0 + i as f32 * 55.0) % 220.0);
+        draw_circle_lines(center.x, center.y, radius, 2.0, with_alpha(cyan, 0.5 * (1.0 - (radius - 160.0) / 220.0)));
+    }
+    for i in 0..12 {
+        let angle = t * 0.7 + i as f32 * std::f32::consts::TAU / 12.0;
+        let p = center + vec2(angle.cos() * 305.0, angle.sin() * 215.0);
+        draw_poly(p.x, p.y, 4, 8.0, t * 90.0 + i as f32 * 30.0, if i % 2 == 0 { cyan } else { pink });
+    }
+    draw_rectangle(125.0, 225.0, 550.0, 155.0, Color::from_rgba(5, 10, 35, 245));
+    draw_rectangle_lines(125.0, 225.0, 550.0, 155.0, 5.0, with_alpha(pink, 0.3));
+    draw_rectangle_lines(125.0, 225.0, 550.0, 155.0, 2.0, cyan);
+    draw_text("SYSTEM ESCAPED", 185.0, 275.0, 48.0, cyan);
+    draw_text("ALL STAGES COMPLETE // LEGEND ONLINE", 175.0, 314.0, 22.0, WHITE);
+    let message = format!("EXITING IN {:.0}", (CELEBRATION_DURATION - age).max(0.0).ceil());
+    let width = measure_text(&message, None, 22, 1.0).width;
+    draw_text(&message, (WIDTH - width) / 2.0, 355.0, 22.0, LIGHTGRAY);
 }
 
 fn draw_ball(pos: Vec2, scale: f32, accent: Color, t: f32) {
@@ -495,6 +587,9 @@ async fn main() {
     let mut game = Game::new();
     loop {
         update(&mut game);
+        if game.should_exit() {
+            break;
+        }
         clear_background(Color::from_rgba(16, 24, 32, 255));
         let scale = (screen_width() / WIDTH).min(screen_height() / HEIGHT);
         let viewport_width = (WIDTH * scale) as i32;

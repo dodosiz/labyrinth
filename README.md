@@ -3,7 +3,9 @@
 A small, keyboard-controlled 2D labyrinth game built with Rust and Macroquad.
 Complete ten increasingly challenging stages by reaching each golden exit
 before its 60-second timer runs out. Walls block your path, and stepping onto
-a portal transports you to its matching color.
+a portal transports you to its matching color and letter. Later stages add
+more portal pairs, misleading routes, and red X traps. Touching a trap or
+running out of time immediately restarts the current stage with a message.
 
 ## Requirements
 
@@ -31,8 +33,9 @@ game itself runs locally without a browser or server.
 ## Controls
 
 - WASD or arrow keys: move.
-- Step onto a cyan or pink portal to travel to the other portal of that color.
-  Leave the destination portal before using it again.
+- Step onto a portal to travel to the other portal with the same color and
+  letter. Leave the destination portal before using it again.
+- Avoid red X traps: they restart the current stage.
 - Enter after completing a stage: advance to the next stage.
-- Enter after running out of time: retry the current stage.
-- Enter after completing all ten stages: start again from stage 1.
+- After completing all ten stages, the game exits automatically after the
+  celebration.

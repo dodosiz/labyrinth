@@ -1,114 +1,90 @@
 use super::*;
+use std::collections::{HashSet, VecDeque};
 
 #[test]
 fn walls_block_large_moves_and_allow_sliding() {
     let mut game = Game::new();
     game.move_player(vec2(-1.0, 0.0), 10.0);
     assert!(game.player.x >= MAZE_X + TILE + PLAYER_RADIUS);
-    game.player = tile_center(1, 2);
+
+    game = Game::for_stage(2);
     game.move_player(vec2(1.0, 1.0), 0.1);
-    assert!(game.player.x < MAZE_X + 2.0 * TILE);
-    assert!(game.player.y > tile_center(1, 2).y);
-    assert!(!collides_with_wall(&MAZE, game.player));
+    assert!(game.player.x > tile_center(1, 1).x);
+    assert!(game.player.y < MAZE_Y + 2.0 * TILE);
+    assert!(!collides_with_wall(&STAGES[2], game.player));
 }
 
 #[test]
 fn portals_work_both_ways_without_bouncing() {
-    for (entrance, destination) in [(b'A', b'a'), (b'a', b'A'), (b'B', b'b'), (b'b', b'B')] {
-        let mut game = Game::new();
-        game.player = find_tile(&MAZE, entrance);
+    for (stage, entrance, destination) in [
+        (2, b'A', b'a'), (2, b'a', b'A'),
+        (2, b'B', b'b'), (2, b'b', b'B'),
+        (3, b'C', b'c'), (3, b'c', b'C'),
+        (6, b'D', b'd'), (6, b'd', b'D'),
+    ] {
+        let mut game = Game::for_stage(stage);
+        game.player = find_tile(&STAGES[stage], entrance);
         game.move_player(Vec2::ZERO, 0.0);
-        assert_eq!(game.player, find_tile(&MAZE, destination));
+        assert_eq!(game.player, find_tile(&STAGES[stage], destination));
         game.move_player(Vec2::ZERO, 1.0);
-        assert_eq!(game.player, find_tile(&MAZE, destination));
+        assert_eq!(game.player, find_tile(&STAGES[stage], destination));
         assert_eq!(game.portal_lock, Some(destination));
     }
 }
 
 #[test]
 fn portal_reactivates_after_leaving_and_returning() {
-    let mut game = Game::new();
-    game.player = find_tile(&MAZE, b'A');
+    let mut game = Game::for_stage(1);
+    game.player = find_tile(&STAGES[1], b'A');
     game.move_player(Vec2::ZERO, 0.0);
     game.move_player(vec2(1.0, 0.0), 0.25);
     assert_eq!(game.portal_lock, None);
     game.velocity = Vec2::ZERO;
     game.move_player(vec2(-1.0, 0.0), 0.1);
-    assert_eq!(tile_at(&MAZE, game.player), b'A');
+    assert_eq!(tile_at(&STAGES[1], game.player), b'A');
     assert_eq!(game.portal_lock, Some(b'A'));
 }
 
 #[test]
-fn stage_can_be_completed_through_both_portals_before_timeout() {
-    fn travel_to(game: &mut Game, col: usize, row: usize, portal: Option<u8>) {
-        let target = tile_center(col, row);
-        for _ in 0..500 {
-            if game.scene != Scene::Playing || game.portal_lock == portal && portal.is_some() {
-                return;
-            }
-            let delta = target - game.player;
-            if delta.length() < 4.0 {
-                game.velocity = Vec2::ZERO;
-                return;
-            }
-            game.tick(delta, (delta.length() / PLAYER_SPEED).min(0.02));
-        }
-        panic!("Could not reach tile ({col}, {row})");
-    }
-
-    let mut game = Game::new();
-    travel_to(&mut game, 5, 1, None);
-    travel_to(&mut game, 5, 6, None);
-    travel_to(&mut game, 5, 7, Some(b'a'));
-    assert_eq!(game.portal_lock, Some(b'a'));
-    travel_to(&mut game, 10, 3, None);
-    travel_to(&mut game, 10, 6, None);
-    travel_to(&mut game, 10, 7, Some(b'b'));
-    assert_eq!(game.portal_lock, Some(b'b'));
-    travel_to(&mut game, 12, 5, None);
-    travel_to(&mut game, 15, 5, None);
-    travel_to(&mut game, 15, 1, None);
-    assert_eq!(game.scene, Scene::Victory);
-    assert!(game.time_left > 0.0);
-}
-
-#[test]
-fn timer_defeat_victory_and_restart() {
-    let mut game = Game::new();
+fn timeout_and_traps_restart_the_current_stage_with_a_notice() {
+    let mut game = Game::for_stage(4);
+    game.player = find_tile(&STAGES[4], b'A');
+    game.portal_lock = Some(b'a');
     game.tick(Vec2::ZERO, TIME_LIMIT);
-    assert_eq!(game.scene, Scene::Defeat);
-    assert_eq!(game.time_left, 0.0);
-    game.player = find_tile(&MAZE, b'E');
-    game.tick(Vec2::ZERO, 1.0);
-    assert_eq!(game.scene, Scene::Defeat);
-
-    game = Game::new();
-    game.player = find_tile(&MAZE, b'E');
-    game.tick(Vec2::ZERO, 0.1);
-    assert_eq!(game.scene, Scene::Victory);
-    let remaining = game.time_left;
-    game.tick(Vec2::ZERO, 100.0);
-    assert_eq!(game.time_left, remaining);
-    game = Game::new();
-    assert_eq!(game.player, find_tile(&MAZE, b'S'));
+    assert_eq!(game.stage, 4);
+    assert_eq!(game.player, find_tile(&STAGES[4], b'S'));
     assert_eq!(game.time_left, TIME_LIMIT);
+    assert_eq!(game.portal_lock, None);
     assert_eq!(game.scene, Scene::Playing);
+    assert_eq!(game.retry_notice, Some((RetryReason::TimeExpired, 4.0)));
+
+    game.tick(Vec2::ZERO, 4.0);
+    assert_eq!(game.retry_notice, None);
+    game.player = find_tile(&STAGES[4], b'X');
+    game.move_player(Vec2::ZERO, 0.0);
+    assert_eq!(game.stage, 4);
+    assert_eq!(game.player, find_tile(&STAGES[4], b'S'));
+    assert_eq!(game.time_left, TIME_LIMIT);
+    assert_eq!(game.retry_notice, Some((RetryReason::Hazard, 4.0)));
 }
 
 #[test]
-fn stages_have_valid_layouts_and_increasing_playable_routes() {
-    use std::collections::{HashSet, VecDeque};
-
+fn stages_have_valid_layouts_risky_branches_and_playable_routes() {
     let mut previous_length = 0;
     for (stage, maze) in STAGES.iter().enumerate() {
         assert!(maze.iter().all(|row| row.len() == 17));
         assert!(maze[0].bytes().all(|tile| tile == b'#'));
         assert!(maze[10].bytes().all(|tile| tile == b'#'));
         assert!(maze.iter().all(|row| row.starts_with('#') && row.ends_with('#')));
-        for tile in b"SEAaBb" {
+        for tile in b"SE" {
             assert_eq!(maze.iter().flat_map(|row| row.bytes()).filter(|value| value == tile).count(), 1);
         }
-        assert!(maze.iter().flat_map(|row| row.bytes()).all(|tile| b"#.SEAaBb".contains(&tile)));
+        assert!(maze.iter().flat_map(|row| row.bytes()).all(|tile| b"#.SEAaBbCcDdX".contains(&tile)));
+        for (upper, lower) in [(b'A', b'a'), (b'B', b'b'), (b'C', b'c'), (b'D', b'd')] {
+            let count = |tile| maze.iter().flat_map(|row| row.bytes()).filter(|value| *value == tile).count();
+            assert_eq!(count(upper), count(lower), "stage {} portal pair", stage + 1);
+            assert!(count(upper) <= 1);
+        }
 
         let position = |tile| {
             maze.iter().enumerate().find_map(|(row, line)| {
@@ -118,10 +94,12 @@ fn stages_have_valid_layouts_and_increasing_playable_routes() {
         let start = position(b'S');
         let mut queue = VecDeque::from([(start, Vec::new())]);
         let mut seen = HashSet::from([start]);
-        let route = loop {
-            let ((col, row), route) = queue.pop_front().expect("stage must be solvable");
-            if (col, row) == position(b'E') {
-                break route;
+        let mut hazards = HashSet::new();
+        let mut reachable_portals = HashSet::new();
+        let mut solution = None;
+        while let Some(((col, row), route)) = queue.pop_front() {
+            if (col, row) == position(b'E') && solution.is_none() {
+                solution = Some(route.clone());
             }
             for (dx, dy) in [(0, 1), (1, 0), (0, -1), (-1, 0)] {
                 let next = ((col as isize + dx) as usize, (row as isize + dy) as usize);
@@ -129,7 +107,14 @@ fn stages_have_valid_layouts_and_increasing_playable_routes() {
                 if tile == b'#' {
                     continue;
                 }
+                if tile == b'X' {
+                    hazards.insert(next);
+                    continue;
+                }
                 let destination = paired_portal(tile);
+                if destination.is_some() {
+                    reachable_portals.insert(tile.to_ascii_uppercase());
+                }
                 let arrival = destination.map(&position).unwrap_or(next);
                 if seen.insert(arrival) {
                     let mut next_route = route.clone();
@@ -137,10 +122,27 @@ fn stages_have_valid_layouts_and_increasing_playable_routes() {
                     queue.push_back((arrival, next_route));
                 }
             }
-        };
+        }
+        let route = solution.expect("stage must be solvable without touching a trap");
         assert!(route.len() > previous_length, "stage {} is not longer than its predecessor", stage + 1);
         previous_length = route.len();
-        assert!(route.iter().filter(|(_, portal)| portal.is_some()).count() >= 2);
+        if stage == 0 {
+            assert!(route.iter().all(|(_, portal)| portal.is_none()));
+        } else {
+            assert!(route.iter().any(|(_, portal)| portal.is_some()));
+        }
+        if stage >= 3 {
+            assert!(hazards.len() >= 2, "stage {} needs reachable failure paths", stage + 1);
+            assert!(reachable_portals.len() >= 3, "stage {} needs varied portals", stage + 1);
+        }
+        if stage >= 6 {
+            assert!(reachable_portals.len() >= 4, "stage {} needs four portal colors", stage + 1);
+        }
+        if stage == STAGES.len() - 1 {
+            let portals: Vec<_> = route.iter().filter_map(|(_, portal)| *portal).collect();
+            assert!(portals.len() >= 8, "the final route should require repeated portal choices");
+            assert_eq!(portals.iter().map(|tile| tile.to_ascii_uppercase()).collect::<HashSet<_>>().len(), 4);
+        }
 
         let mut game = Game::for_stage(stage);
         for ((col, row), portal) in route {
@@ -168,19 +170,15 @@ fn stages_have_valid_layouts_and_increasing_playable_routes() {
 }
 
 #[test]
-fn stage_progression_retry_and_final_restart_reset_state() {
+fn stage_progression_and_final_celebration_exit() {
     let mut game = Game::for_stage(4);
-    game.scene = Scene::Defeat;
-    game.time_left = 0.0;
-    game.portal_lock = Some(b'a');
-    game.continue_after_end();
-    assert_eq!(game.stage, 4);
-    assert_eq!(game.player, find_tile(&STAGES[4], b'S'));
-    assert_eq!(game.time_left, TIME_LIMIT);
-    assert_eq!(game.portal_lock, None);
-    assert_eq!(game.scene, Scene::Playing);
-
-    game.scene = Scene::Victory;
+    game.player = find_tile(&STAGES[4], b'E');
+    game.tick(Vec2::ZERO, 0.1);
+    assert_eq!(game.scene, Scene::Victory);
+    let remaining = game.time_left;
+    game.tick(Vec2::ZERO, 100.0);
+    assert_eq!(game.time_left, remaining);
+    assert!(!game.should_exit());
     game.continue_after_end();
     assert_eq!(game.stage, 5);
     assert_eq!(game.player, find_tile(&STAGES[5], b'S'));
@@ -188,9 +186,14 @@ fn stage_progression_retry_and_final_restart_reset_state() {
     assert_eq!(game.scene, Scene::Playing);
 
     game = Game::for_stage(STAGES.len() - 1);
-    game.scene = Scene::Victory;
+    game.player = find_tile(&STAGES[game.stage], b'E');
+    game.tick(Vec2::ZERO, 0.1);
+    assert!(game.is_final_victory());
+    assert!(!game.should_exit());
     game.continue_after_end();
-    assert_eq!(game.stage, 0);
-    assert_eq!(game.player, find_tile(&STAGES[0], b'S'));
-    assert_eq!(game.scene, Scene::Playing);
+    assert!(game.is_final_victory());
+    game.tick(Vec2::ZERO, CELEBRATION_DURATION - 1.0);
+    assert!(!game.should_exit());
+    game.tick(Vec2::ZERO, 1.0);
+    assert!(game.should_exit());
 }
