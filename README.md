@@ -6,6 +6,8 @@ before its 60-second timer runs out. Walls block your path, and stepping onto
 a portal transports you to its matching color and letter. Later stages add
 more portal pairs, misleading routes, and red X traps. Touching a trap or
 running out of time immediately restarts the current stage with a message.
+Synthesized sci-fi sound effects accompany portal jumps, traps, stage starts,
+and victories.
 
 ## Requirements
 
